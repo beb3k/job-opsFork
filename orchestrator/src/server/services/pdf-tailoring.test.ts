@@ -3,7 +3,13 @@ import { generatePdf } from "./pdf";
 import * as projectSelection from "./projectSelection";
 
 // Define mock data in hoisted block
-const { currentPdfRenderer, mocks, mockProfile, mockResumeRenderer } =
+const {
+  currentPdfRenderer,
+  currentRxResumeUrl,
+  mocks,
+  mockProfile,
+  mockResumeRenderer,
+} =
   vi.hoisted(() => {
     const profile = {
       sections: {
@@ -33,6 +39,7 @@ const { currentPdfRenderer, mocks, mockProfile, mockResumeRenderer } =
 
     return {
       currentPdfRenderer: { value: "latex" as "latex" | "rxresume" },
+      currentRxResumeUrl: { value: null as string | null },
       mockProfile: profile,
       mocks: {
         readFile: vi.fn(),
@@ -100,6 +107,7 @@ vi.mock("node:fs", () => ({
 vi.mock("../repositories/settings", () => ({
   getSetting: vi.fn().mockImplementation((key: string) => {
     if (key === "pdfRenderer") return Promise.resolve(currentPdfRenderer.value);
+    if (key === "rxresumeUrl") return Promise.resolve(currentRxResumeUrl.value);
     if (key === "rxresumeEmail") return Promise.resolve("test@example.com");
     if (key === "rxresumePassword") return Promise.resolve("testpassword");
     return Promise.resolve(null);
@@ -229,6 +237,7 @@ describe("PDF Service Tailoring Logic", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentPdfRenderer.value = "latex";
+    currentRxResumeUrl.value = null;
     mocks.readFile.mockResolvedValue(JSON.stringify(mockProfile));
     mockResumeRenderer.clearLastPreparedResume();
     mockTracerLinks.resolveTracerPublicBaseUrl.mockReturnValue(
@@ -342,6 +351,7 @@ describe("PDF Service Tailoring Logic", () => {
 
   it("uses the RxResume export flow when the renderer setting is rxresume", async () => {
     currentPdfRenderer.value = "rxresume";
+    currentRxResumeUrl.value = "http://host.docker.internal:3002";
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       arrayBuffer: async () => new TextEncoder().encode("pdf-bytes").buffer,
@@ -349,6 +359,9 @@ describe("PDF Service Tailoring Logic", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const rxresume = await import("./rxresume");
+    vi.mocked(rxresume.exportResumePdf).mockResolvedValueOnce(
+      "http://localhost:3002/print/123",
+    );
 
     try {
       await generatePdf("job-rxresume", {}, "desc");
@@ -365,7 +378,7 @@ describe("PDF Service Tailoring Logic", () => {
         mode: "v4",
       });
       expect(fetchMock).toHaveBeenCalledWith(
-        "https://pdf.rxresume.test/print/123",
+        "http://host.docker.internal:3002/print/123",
       );
       expect(mocks.writeFile).toHaveBeenCalledWith(
         expect.stringContaining("resume_job-rxresume.pdf"),
@@ -374,6 +387,31 @@ describe("PDF Service Tailoring Logic", () => {
       expect(rxresume.deleteResume).toHaveBeenCalledWith("temp-resume-id", {
         mode: "v4",
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves non-loopback RxResume PDF download URLs", async () => {
+    currentPdfRenderer.value = "rxresume";
+    currentRxResumeUrl.value = "http://host.docker.internal:3002";
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => new TextEncoder().encode("pdf-bytes").buffer,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const rxresume = await import("./rxresume");
+    vi.mocked(rxresume.exportResumePdf).mockResolvedValueOnce(
+      "https://pdf.rxresume.test/print/456",
+    );
+
+    try {
+      await generatePdf("job-rxresume-public", {}, "desc");
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://pdf.rxresume.test/print/456",
+      );
     } finally {
       vi.unstubAllGlobals();
     }

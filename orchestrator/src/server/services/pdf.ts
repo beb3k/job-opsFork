@@ -48,6 +48,63 @@ async function resolvePdfRenderer(): Promise<PdfRenderer> {
   );
 }
 
+function normalizeRxResumeBaseUrl(baseUrl: string): string {
+  let normalized = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  if (normalized.endsWith("/api/openapi")) {
+    normalized = normalized.slice(0, -12);
+  } else if (normalized.endsWith("/api")) {
+    normalized = normalized.slice(0, -4);
+  }
+  return normalized;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]"
+  );
+}
+
+async function resolveRxResumePdfDownloadUrl(downloadUrl: string): Promise<{
+  url: string;
+  rewritten: boolean;
+}> {
+  const configuredBaseUrl =
+    (await getSetting("rxresumeUrl"))?.trim() || process.env.RXRESUME_URL || "";
+
+  if (!configuredBaseUrl) {
+    return { url: downloadUrl, rewritten: false };
+  }
+
+  try {
+    const resolvedDownloadUrl = new URL(downloadUrl);
+    const resolvedConfiguredBaseUrl = new URL(
+      normalizeRxResumeBaseUrl(configuredBaseUrl),
+    );
+
+    if (!isLoopbackHostname(resolvedDownloadUrl.hostname)) {
+      return { url: downloadUrl, rewritten: false };
+    }
+
+    if (
+      resolvedDownloadUrl.protocol === resolvedConfiguredBaseUrl.protocol &&
+      resolvedDownloadUrl.host === resolvedConfiguredBaseUrl.host
+    ) {
+      return { url: downloadUrl, rewritten: false };
+    }
+
+    resolvedDownloadUrl.protocol = resolvedConfiguredBaseUrl.protocol;
+    resolvedDownloadUrl.host = resolvedConfiguredBaseUrl.host;
+
+    return { url: resolvedDownloadUrl.toString(), rewritten: true };
+  } catch {
+    return { url: downloadUrl, rewritten: false };
+  }
+}
+
 async function downloadRxResumePdf(
   url: string,
   outputPath: string,
@@ -83,7 +140,15 @@ async function renderRxResumePdf(args: {
     const downloadUrl = await exportRxResumePdf(importedResumeId, {
       mode: preparedResume.mode,
     });
-    await downloadRxResumePdf(downloadUrl, outputPath);
+    const resolvedDownload = await resolveRxResumePdfDownloadUrl(downloadUrl);
+    if (resolvedDownload.rewritten) {
+      logger.info("Rewriting Reactive Resume PDF download URL", {
+        jobId,
+        originalUrl: downloadUrl,
+        resolvedUrl: resolvedDownload.url,
+      });
+    }
+    await downloadRxResumePdf(resolvedDownload.url, outputPath);
   } finally {
     if (importedResumeId) {
       try {
